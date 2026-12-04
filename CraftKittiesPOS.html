@@ -174,6 +174,14 @@
   .inv-qty input.zero{ color:var(--danger); border-color:var(--danger-light); background:var(--danger-light); }
   .cat-stock{ color:var(--text-muted); font-size:11.5px; font-weight:700; }
 
+
+  /* ---------- Cloud sync ---------- */
+  .sync-pill{ display:inline-flex; align-items:center; gap:6px; margin-top:10px; background:rgba(255,255,255,.22); color:#fff;
+    font-size:12px; font-weight:800; padding:5px 11px; border-radius:20px; cursor:pointer; border:none; }
+  .sync-dot{ width:8px; height:8px; border-radius:50%; background:#ccc; }
+  .sync-dot.ok{ background:#7CE3A1; } .sync-dot.busy{ background:#FFD36E; } .sync-dot.err{ background:#FF8A8A; } .sync-dot.off{ background:#ddd; }
+  .help-text{ font-size:12.5px; color:var(--text-muted); line-height:1.45; margin:4px 0 10px; }
+
   /* ---------- Checkout ---------- */
   .checkout-layout{ display:grid; grid-template-columns:1fr; gap:16px; }
   @media(min-width:820px){ .checkout-layout{ grid-template-columns:1.5fr 1fr; align-items:start; } }
@@ -211,7 +219,7 @@
   .cart-empty{ color:var(--text-muted); font-size:13px; text-align:center; padding:14px 0; }
   .divider{ border-top:1.5px dashed var(--border); margin:10px 0; }
   .field-label{ font-size:12px; font-weight:800; color:var(--text-muted); margin:10px 0 4px; display:block; }
-  input[type=text],input[type=number]{
+  input[type=text],input[type=number],input[type=password]{
     width:100%; padding:9px 11px; border-radius:var(--radius-sm); border:1.5px solid var(--border);
     font-size:14px; background:var(--surface-soft); color:var(--text);
   }
@@ -295,6 +303,7 @@
           <button class="edit-name-btn" onclick="editStoreName()">✎</button>
         </div>
         <div class="hero-sub">Handmade &amp; printed, one layer at a time 🌸</div>
+        <button class="sync-pill" onclick="openSyncModal()"><span class="sync-dot off" id="syncDot"></span><span id="syncLabel">Cloud sync off</span></button>
       </div>
     </div>
     <div class="stat-row">
@@ -381,6 +390,27 @@
   </div>
 </div>
 
+<!-- Sync modal -->
+<div class="modal-overlay" id="syncModalOverlay">
+  <div class="modal">
+    <h3>☁️ GitHub cloud sync</h3>
+    <div class="help-text">Saves items, stock and sales to a private GitHub repo so every device shows the same data. The key stays on this device only.</div>
+    <label class="field-label">Data repo (owner/name)</label>
+    <input type="text" id="syncRepoInput" placeholder="ritchiewong8892/CraftKitties-data" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <label class="field-label">GitHub access key (fine-grained token)</label>
+    <input type="password" id="syncTokenInput" placeholder="github_pat_..." autocapitalize="off" autocorrect="off" spellcheck="false">
+    <div class="help-text" id="syncStatusText"></div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" onclick="closeSyncModal()">Close</button>
+      <button class="btn btn-primary" onclick="saveSyncSettings()">Connect &amp; sync</button>
+    </div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" onclick="syncNow()">↻ Sync now</button>
+      <button class="btn btn-danger-ghost" onclick="disconnectSync()">Turn off sync</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
@@ -439,18 +469,22 @@ async function loadAll(){
   }catch(e){}
   document.getElementById('storeName').textContent = storeName;
   renderAll();
+  await initSync();
   await applyCatalog(false);
 }
 
 async function saveItems(){
+  markDirty();
   try{ await window.storage.set('pos-items', JSON.stringify(items), false); }
   catch(e){ showToast("Couldn't save — try again"); }
 }
 async function saveSales(){
+  markDirty();
   try{ await window.storage.set('pos-sales', JSON.stringify(sales), false); }
   catch(e){ showToast("Couldn't save — try again"); }
 }
 async function saveSettings(){
+  markDirty();
   try{ await window.storage.set('pos-settings', JSON.stringify({storeName}), false); }
   catch(e){}
 }
@@ -945,6 +979,10 @@ async function applyCatalog(force){
   let done = null;
   try{ const r = await window.storage.get('pos-catalog', false); done = r ? r.value : null; }catch(e){}
   if(done === CATALOG_VERSION && !force) return;
+  if(!force && syncOn() && sync.shaData){   // data already comes from the cloud, don't overwrite its prices
+    try{ await window.storage.set('pos-catalog', CATALOG_VERSION, false); }catch(e){}
+    return;
+  }
   let added = 0, updated = 0;
   CATALOG.forEach(c=>{
     const it = items.find(i=>i.name.trim().toLowerCase()===c.name.toLowerCase());
@@ -959,6 +997,192 @@ async function applyCatalog(force){
 async function reloadCatalog(){
   if(!confirm('Re-apply the Craft Kitties price list? Matching items get the catalog price and category; stock and sales are kept.')) return;
   await applyCatalog(true);
+}
+
+/* ---------- GitHub cloud sync ----------
+   Data lives in a private repo as two files:
+   data.json   = { storeName, items (without photos), sales, updatedAt }
+   photos.json = { itemId: dataURL }
+*/
+let sync = { repo:'', token:'', shaData:null, shaPhotos:null, photosKey:'', pending:false };
+let syncTimer = null, syncBusy = false, suppressDirty = false;
+
+function setSyncStatus(state, label){
+  const d=document.getElementById('syncDot'), l=document.getElementById('syncLabel');
+  if(d){ d.className='sync-dot '+state; } if(l){ l.textContent=label; }
+  const t=document.getElementById('syncStatusText'); if(t) t.textContent=label;
+}
+async function loadSyncConfig(){
+  try{ const r=await window.storage.get('pos-sync',false); if(r) Object.assign(sync, JSON.parse(r.value)); }catch(e){}
+}
+async function saveSyncConfig(){
+  try{ await window.storage.set('pos-sync', JSON.stringify(sync), false); }catch(e){}
+}
+function syncOn(){ return !!(sync.repo && sync.token); }
+
+function b64encUtf8(str){
+  const bytes=new TextEncoder().encode(str); let bin=''; const CH=0x8000;
+  for(let i=0;i<bytes.length;i+=CH) bin+=String.fromCharCode.apply(null, bytes.subarray(i,i+CH));
+  return btoa(bin);
+}
+async function gh(path, opts={}){
+  const res = await fetch(`https://api.github.com/repos/${sync.repo}${path}`, Object.assign({cache:'no-store'}, opts, {
+    headers: Object.assign({ 'Authorization':'Bearer '+sync.token, 'Accept':'application/vnd.github+json', 'X-GitHub-Api-Version':'2022-11-28' }, opts.headers||{})
+  }));
+  return res;
+}
+async function remoteShas(){
+  const r = await gh('/contents/?t='+Date.now());
+  if(r.status===404) throw new Error('Repo not found, or the key has no access to it');
+  if(r.status===401) throw new Error('Access key is invalid or expired');
+  if(!r.ok) throw new Error('GitHub error '+r.status);
+  const list = await r.json(); const out={};
+  (Array.isArray(list)?list:[]).forEach(f=>{ out[f.name]=f.sha; });
+  return out;
+}
+async function remoteGetRaw(name){
+  const r = await gh('/contents/'+name+'?t='+Date.now(), { headers:{ 'Accept':'application/vnd.github.raw+json' } });
+  if(!r.ok) throw new Error('Could not read '+name);
+  return JSON.parse(await r.text());
+}
+async function remotePut(name, obj, sha){
+  const body = { message:`POS update ${new Date().toISOString()}`, content:b64encUtf8(JSON.stringify(obj)) };
+  if(sha) body.sha = sha;
+  const r = await gh('/contents/'+name, { method:'PUT', body:JSON.stringify(body), headers:{'Content-Type':'application/json'} });
+  if(r.status===409 || r.status===422) return { conflict:true };
+  if(!r.ok) throw new Error('GitHub save failed ('+r.status+')');
+  const j = await r.json(); return { sha:j.content.sha };
+}
+function setBase(list){ const b={}; list.forEach(it=>{ const {photo,...r}=it; b[it.id]=JSON.stringify(r); }); sync.base=b; }
+function photoMap(){ const m={}; items.forEach(it=>{ if(it.photo) m[it.id]=it.photo; }); return m; }
+function photosKey(m){ return Object.keys(m).sort().map(k=>k+':'+m[k].length+':'+m[k].slice(-24)).join('|'); }
+function dataDoc(){ return { storeName, items: items.map(({photo,...rest})=>rest), sales, updatedAt:new Date().toISOString() }; }
+
+async function applyRemote(doc, photos){
+  suppressDirty = true;
+  storeName = doc.storeName || storeName;
+  items = (doc.items||[]).map(it=>Object.assign({}, it, { photo: (photos && photos[it.id]) || null }));
+  sales = doc.sales || [];
+  document.getElementById('storeName').textContent = storeName;
+  await saveItems(); await saveSales(); await saveSettings();
+  suppressDirty = false;
+  renderAll();
+}
+
+/* Pull latest from GitHub. If this device has unsent changes, merge instead of overwriting. */
+async function pull(){
+  const shas = await remoteShas();
+  if(!shas['data.json']) return false;                     // nothing in the cloud yet
+  if(shas['data.json']===sync.shaData && shas['photos.json']===sync.shaPhotos) return true; // already current
+  const doc = await remoteGetRaw('data.json');
+  let photos = null;
+  if(shas['photos.json']){ photos = await remoteGetRaw('photos.json'); }
+  if(sync.pending){
+    // three-way merge against the last synced copy (sync.base): whichever side changed an item wins
+    const base = sync.base || {};
+    const strip = it=>{ const {photo,...r}=it; return JSON.stringify(r); };
+    const localMap = {}; items.forEach(i=>localMap[i.id]=i);
+    const remoteMap = {}; (doc.items||[]).forEach(i=>remoteMap[i.id]=i);
+    const ids = new Set([...Object.keys(localMap), ...Object.keys(remoteMap)]);
+    const merged = [];
+    ids.forEach(id=>{
+      const L=localMap[id], R=remoteMap[id], B=base[id];
+      const lChanged = L ? strip(L)!==B : B!==undefined;   // edited or deleted here
+      if(L && R){ merged.push(lChanged ? L : Object.assign({}, R, {photo:(photos&&photos[id])||L.photo||null})); }
+      else if(L && !R){ if(B===undefined || lChanged) merged.push(L); }            // new here, or remote deleted an untouched item
+      else if(!L && R){ if(B===undefined || strip(R)!==B) merged.push(Object.assign({}, R, {photo:(photos&&photos[id])||null})); }
+    });
+    items = merged;
+    const baseSales = new Set(sync.baseSales||[]);
+    const remoteSaleIds = new Set((doc.sales||[]).map(x=>x.id));
+    sales = sales.filter(x=>!(baseSales.has(x.id) && !remoteSaleIds.has(x.id)));   // deleted on the other device
+    const saleIds = new Set(sales.map(x=>x.id));
+    (doc.sales||[]).forEach(rs=>{ if(!saleIds.has(rs.id) && !baseSales.has(rs.id)) sales.push(rs); }); // skip ones deleted here
+    sales.sort((a,b)=>(a.date||'').localeCompare(b.date||''));
+    suppressDirty=true; await saveItems(); await saveSales(); suppressDirty=false; renderAll();
+  } else {
+    await applyRemote(doc, photos);
+  }
+  sync.shaData = shas['data.json']; sync.shaPhotos = shas['photos.json']||null;
+  sync.photosKey = photos ? photosKey(photos) : '';
+  if(!sync.pending){ setBase(doc.items||[]); sync.baseSales=(doc.sales||[]).map(x=>x.id); }
+  await saveSyncConfig();
+  return true;
+}
+
+async function push(){
+  for(let attempt=0; attempt<3; attempt++){
+    const res = await remotePut('data.json', dataDoc(), sync.shaData);
+    if(res.conflict){ await pull(); continue; }   // someone else saved first: merge their copy, then retry
+    sync.shaData = res.sha;
+    const pm = photoMap(), pk = photosKey(pm);
+    if(pk !== sync.photosKey){
+      let pr = await remotePut('photos.json', pm, sync.shaPhotos);
+      if(pr.conflict){ const shas = await remoteShas(); pr = await remotePut('photos.json', pm, shas['photos.json']); }
+      if(pr.sha){ sync.shaPhotos = pr.sha; sync.photosKey = pk; }
+    }
+    sync.pending = false; setBase(items); sync.baseSales=sales.map(x=>x.id); await saveSyncConfig();
+    return;
+  }
+  throw new Error('Kept clashing with another device, will retry');
+}
+
+async function runSync(){
+  if(!syncOn() || syncBusy) return;
+  if(!navigator.onLine){ setSyncStatus('err', sync.pending ? 'Offline, changes saved on this device' : 'Offline'); return; }
+  syncBusy = true; setSyncStatus('busy','Syncing…');
+  try{
+    await pull();
+    if(sync.pending || !sync.shaData) await push();
+    setSyncStatus('ok','Synced '+new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}));
+  }catch(e){
+    setSyncStatus('err', e.message || 'Sync failed');
+  }finally{ syncBusy = false; }
+}
+
+function markDirty(){
+  if(suppressDirty || !syncOn()) return;
+  sync.pending = true; saveSyncConfig();
+  setSyncStatus('busy','Changes waiting to sync');
+  clearTimeout(syncTimer); syncTimer = setTimeout(runSync, 1500);
+}
+
+async function initSync(){
+  await loadSyncConfig();
+  if(!syncOn()){ setSyncStatus('off','Cloud sync off'); return; }
+  await runSync();
+}
+window.addEventListener('online', ()=>runSync());
+document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible') runSync(); });
+setInterval(()=>{ if(document.visibilityState==='visible') runSync(); }, 60000);
+
+function openSyncModal(){
+  document.getElementById('syncRepoInput').value = sync.repo || 'ritchiewong8892/CraftKitties-data';
+  document.getElementById('syncTokenInput').value = sync.token || '';
+  document.getElementById('syncStatusText').textContent = document.getElementById('syncLabel').textContent;
+  document.getElementById('syncModalOverlay').classList.add('open');
+}
+function closeSyncModal(){ document.getElementById('syncModalOverlay').classList.remove('open'); }
+async function saveSyncSettings(){
+  const repo = document.getElementById('syncRepoInput').value.trim().replace(/^https?:\/\/github\.com\//,'').replace(/\/$/,'');
+  const token = document.getElementById('syncTokenInput').value.trim();
+  if(!/^[\w.-]+\/[\w.-]+$/.test(repo)){ showToast('Repo should look like owner/name'); return; }
+  if(!token){ showToast('Paste your GitHub access key'); return; }
+  const changed = repo!==sync.repo;
+  sync.repo = repo; sync.token = token;
+  if(changed){ sync.shaData=null; sync.shaPhotos=null; sync.photosKey=''; sync.base=null; sync.baseSales=null; }
+  // First connection: if the cloud is empty, this device's data becomes the starting copy;
+  // if the cloud already has data, the cloud copy replaces this device's data.
+  sync.pending = false;
+  await saveSyncConfig();
+  await runSync();
+  if(document.getElementById('syncDot').classList.contains('ok')){ showToast('Connected to GitHub ☁️'); closeSyncModal(); }
+}
+async function syncNow(){ await runSync(); }
+async function disconnectSync(){
+  if(!confirm('Turn off cloud sync on this device? Your data stays on the device and in GitHub.')) return;
+  sync = { repo:'', token:'', shaData:null, shaPhotos:null, photosKey:'', pending:false };
+  await saveSyncConfig(); setSyncStatus('off','Cloud sync off'); closeSyncModal();
 }
 
 loadAll();
