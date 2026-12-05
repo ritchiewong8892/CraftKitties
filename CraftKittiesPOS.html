@@ -400,13 +400,16 @@
     <h3>☁️ GitHub cloud sync</h3>
     <div class="help-text">Saves items, stock and sales to a private GitHub repo so every device shows the same data. The key stays on this device only.</div>
     <label class="field-label">Data repo (owner/name)</label>
-    <input type="text" id="syncRepoInput" placeholder="ritchiewong8892/CraftKitties-data" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <form id="syncForm" onsubmit="event.preventDefault(); saveSyncSettings();" autocomplete="on">
+    <input type="text" id="syncRepoInput" name="username" autocomplete="username" placeholder="ritchiewong8892/CraftKitties-data" autocapitalize="off" autocorrect="off" spellcheck="false">
     <label class="field-label">GitHub access key (fine-grained token)</label>
-    <input type="password" id="syncTokenInput" placeholder="github_pat_..." autocapitalize="off" autocorrect="off" spellcheck="false">
+    <input type="password" id="syncTokenInput" name="password" autocomplete="current-password" placeholder="github_pat_..." autocapitalize="off" autocorrect="off" spellcheck="false">
+    <button type="submit" style="display:none"></button>
+    </form>
     <div class="help-text" id="syncStatusText"></div>
     <div class="modal-actions">
       <button class="btn btn-ghost" onclick="closeSyncModal()">Close</button>
-      <button class="btn btn-primary" onclick="saveSyncSettings()">Connect &amp; sync</button>
+      <button class="btn btn-primary" onclick="document.getElementById('syncForm').requestSubmit()">Connect &amp; sync</button>
     </div>
     <div class="modal-actions">
       <button class="btn btn-ghost" onclick="syncNow()">↻ Sync now</button>
@@ -420,32 +423,48 @@
 <script>
 /* Standalone storage: IndexedDB on the device (used when not running inside Claude) */
 if(!window.storage){
-  const dbp = new Promise((res,rej)=>{
-    const rq = indexedDB.open('pos-db',1);
-    rq.onupgradeneeded = ()=>rq.result.createObjectStore('kv');
-    rq.onsuccess = ()=>res(rq.result);
-    rq.onerror = ()=>rej(rq.error);
+  /* Saves to IndexedDB and keeps a mirror copy in localStorage, so a browser that blocks
+     or clears one of them still has the other. */
+  const LS = 'ck:';
+  const lsGet = k=>{ try{ const v=localStorage.getItem(LS+k); return v===null?null:v; }catch(e){ return null; } };
+  const lsSet = (k,v)=>{ try{ localStorage.setItem(LS+k, v); return true; }catch(e){ return false; } };
+  const dbp = new Promise((res)=>{
+    try{
+      const rq = indexedDB.open('pos-db',1);
+      rq.onupgradeneeded = ()=>rq.result.createObjectStore('kv');
+      rq.onsuccess = ()=>res(rq.result);
+      rq.onerror = ()=>res(null);
+      rq.onblocked = ()=>res(null);
+      setTimeout(()=>res(null), 3000);
+    }catch(e){ res(null); }
   });
+  const idbGet = async k=>{
+    const db = await dbp; if(!db) return null;
+    return new Promise(res=>{
+      try{ const r=db.transaction('kv').objectStore('kv').get(k); r.onsuccess=()=>res(r.result===undefined?null:r.result); r.onerror=()=>res(null); }
+      catch(e){ res(null); }
+    });
+  };
+  const idbSet = async (k,v)=>{
+    const db = await dbp; if(!db) return false;
+    return new Promise(res=>{
+      try{ const t=db.transaction('kv','readwrite'); t.objectStore('kv').put(v,k); t.oncomplete=()=>res(true); t.onerror=()=>res(false); }
+      catch(e){ res(false); }
+    });
+  };
   window.storage = {
     async get(k){
-      const db = await dbp;
-      return new Promise((res,rej)=>{
-        const r = db.transaction('kv').objectStore('kv').get(k);
-        r.onsuccess = ()=>res(r.result===undefined?null:{key:k,value:r.result});
-        r.onerror = ()=>rej(r.error);
-      });
+      let v = await idbGet(k);
+      if(v===null){ v = lsGet(k); if(v!==null) idbSet(k,v); }      // restore IndexedDB from the mirror
+      return v===null ? null : {key:k, value:v};
     },
     async set(k,v){
-      const db = await dbp;
-      return new Promise((res,rej)=>{
-        const t = db.transaction('kv','readwrite');
-        t.objectStore('kv').put(v,k);
-        t.oncomplete = ()=>res({key:k,value:v});
-        t.onerror = ()=>rej(t.error);
-      });
+      const a = await idbSet(k,v); const b = lsSet(k,v);
+      if(!a && !b) throw new Error('This browser is not allowing the app to save data');
+      return {key:k, value:v};
     }
   };
-  if(navigator.storage && navigator.storage.persist){ navigator.storage.persist(); }
+  if(navigator.storage && navigator.storage.persist){ navigator.storage.persist().catch(()=>{}); }
 }
 
 let items = [];
@@ -1165,6 +1184,9 @@ function openSyncModal(){
   document.getElementById('syncTokenInput').value = sync.token || '';
   document.getElementById('syncStatusText').textContent = document.getElementById('syncLabel').textContent;
   document.getElementById('syncModalOverlay').classList.add('open');
+  if(navigator.storage && navigator.storage.persisted){
+    navigator.storage.persisted().then(p=>{ if(!p){ const t=document.getElementById('syncStatusText'); t.textContent += ' · Tip: add this page to your Home Screen (iPad) or install it (Chrome) so the browser keeps the key.'; } }).catch(()=>{});
+  }
 }
 function closeSyncModal(){ document.getElementById('syncModalOverlay').classList.remove('open'); }
 async function saveSyncSettings(){
