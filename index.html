@@ -648,6 +648,7 @@ function applyStock(id, n){
 function bumpStock(id, d){ const it = items.find(i=>i.id===id); if(it) applyStock(id, it.stock + d); }
 function setStock(id, v){ applyStock(id, parseInt(v,10)); }
 
+const byName = (a,b)=>a.name.localeCompare(b.name,undefined,{sensitivity:'base',numeric:true});
 function renderCheckout(){
   const grid = document.getElementById('checkoutGrid');
   if(items.length===0){
@@ -658,7 +659,7 @@ function renderCheckout(){
   catLists.co = names;
   let html='';
   names.forEach((name,i)=>{
-    const list = map[name];
+    const list = map[name].slice().sort(byName);
     const inCart = list.reduce((sum,it)=>sum+(cart[it.id]||0),0);
     const cards = list.map(it=>{
       const qty = cart[it.id]||0;
@@ -713,6 +714,7 @@ function renderCart(){
   if(ids.length===0){
     linesEl.innerHTML = `<div class="cart-empty">No items selected yet</div>`;
   } else {
+    ids.sort((a,b)=>byName(items.find(i=>i.id===a)||{name:''}, items.find(i=>i.id===b)||{name:''}));
     linesEl.innerHTML = ids.map(id=>{
       const it = items.find(i=>i.id===id);
       if(!it) return '';
@@ -834,7 +836,7 @@ function renderSalesBook(){
     const salesHtml = g.sales.slice().reverse().map(s=>{
       const d = new Date(s.date);
       const dateStr = d.toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric',year:'numeric'}) + ', ' + d.toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});
-      const linesHtml = s.lines.map(l=>`<div class="sline"><span>${escapeHtml(l.name)} × ${l.qty}</span><span>${fmt(l.lineGross)}</span></div>`).join('');
+      const linesHtml = s.lines.slice().sort(byName).map(l=>`<div class="sline"><span>${escapeHtml(l.name)} × ${l.qty}</span><span>${fmt(l.lineGross)}</span></div>`).join('');
       const disc = s.gross - s.net;
       return `<div class="sale-row">
         <div class="srow-head"><span>🕒 ${dateStr}</span><span>${fmt(s.net)} paid${payBadge(s.payment)}</span></div>
