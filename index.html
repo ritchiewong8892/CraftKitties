@@ -254,6 +254,11 @@
   .buyer-body.open{ display:block; }
   .sale-row{ border-top:1px solid var(--border); padding:10px 0; }
   .sline .unitp{ color:var(--text-muted); font-size:12px; }
+  .subtabs{ display:flex; gap:6px; background:var(--surface); padding:4px; border-radius:var(--radius-md); box-shadow:var(--shadow); margin-bottom:14px; }
+  .subtab{ flex:1; border:none; background:transparent; padding:9px; border-radius:calc(var(--radius-md) - 4px); font-family:inherit; font-weight:800; font-size:14px; color:var(--text-muted); cursor:pointer; }
+  .subtab.on{ background:var(--primary-light); color:var(--primary-dark); }
+  .sale-buyer{ font-weight:800; color:var(--text); }
+  .day-head .bmeta span{ margin-right:8px; }
   .pay-toggle{ display:flex; gap:8px; margin-bottom:12px; }
   .pay-toggle button{ flex:1; padding:11px 8px; border-radius:var(--radius-md); border:1.5px solid var(--border); background:var(--surface);
     font-family:inherit; font-weight:800; font-size:14px; color:var(--text-muted); cursor:pointer; }
@@ -371,7 +376,10 @@
 
   <!-- SALES BOOK -->
   <div class="panel" id="panel-sales">
-    <h2 class="section-title">Sales by buyer</h2>
+    <div class="subtabs">
+      <button class="subtab on" id="sbToday" onclick="setSalesView('today')">Today</button>
+      <button class="subtab" id="sbPast" onclick="setSalesView('past')">Past days</button>
+    </div>
     <div id="salesBook"></div>
   </div>
 
@@ -809,48 +817,91 @@ function renderBuyerList(){
   document.getElementById('buyerList').innerHTML = buyers.map(b=>`<option value="${escapeHtml(b)}">`).join('');
 }
 
+let salesView = 'today';
+function setSalesView(v){
+  salesView = v;
+  document.getElementById('sbToday').classList.toggle('on', v==='today');
+  document.getElementById('sbPast').classList.toggle('on', v==='past');
+  renderSalesBook();
+}
+function dayKey(iso){ const d=new Date(iso); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+function payTotals(list){
+  const t={Cash:0, PayNow:0, other:0};
+  list.forEach(x=>{ if(x.payment==='Cash') t.Cash+=x.net; else if(x.payment==='PayNow') t.PayNow+=x.net; else t.other+=x.net; });
+  return t;
+}
+function saleRowHtml(s, showBuyer){
+  const d = new Date(s.date);
+  const timeStr = d.toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});
+  const linesHtml = s.lines.slice().sort(byName).map(l=>`<div class="sline"><span>${escapeHtml(l.name)} × ${l.qty} <span class="unitp">@ ${fmt(l.unitPrice!=null ? l.unitPrice : l.lineGross/l.qty)}</span></span><span>${fmt(l.lineGross)}</span></div>`).join('');
+  const disc = s.gross - s.net;
+  return `<div class="sale-row">
+    <div class="srow-head"><span>🕒 ${timeStr}${showBuyer ? ` · <span class="sale-buyer">${escapeHtml(s.buyer)}</span>` : ''}</span><span>${fmt(s.net)} paid${payBadge(s.payment)}</span></div>
+    ${linesHtml}
+    ${disc>0.004 ? `<div class="sdiscount">Discount: -${fmt(disc)}</div>` : ''}
+    <button class="sale-delete" onclick="deleteSale('${s.id}')">Delete sale</button>
+  </div>`;
+}
+function summaryHtml(list){
+  const t = payTotals(list);
+  const total = t.Cash+t.PayNow+t.other;
+  return `<div class="pay-summary">
+      <div class="pchip"><div class="pval">${fmt(total)}</div><div class="plabel">Total · ${list.length} sale${list.length===1?'':'s'}</div></div>
+      <div class="pchip"><div class="pval">${fmt(t.Cash)}</div><div class="plabel">💵 Cash</div></div>
+      <div class="pchip"><div class="pval">${fmt(t.PayNow)}</div><div class="plabel">📱 PayNow</div></div>
+      ${t.other>0.004 ? `<div class="pchip"><div class="pval">${fmt(t.other)}</div><div class="plabel">Not recorded</div></div>` : ''}
+    </div>`;
+}
 function renderSalesBook(){
   const el = document.getElementById('salesBook');
-  if(sales.length===0){
-    el.innerHTML = `<div class="empty-state"><div class="em-icon">📖</div>No sales recorded yet — ring one up in New sale.</div>`;
-    return;
-  }
-  const byBuyer = {};
-  sales.forEach(s=>{
-    if(!byBuyer[s.buyer]) byBuyer[s.buyer] = {sales:[], net:0, gross:0};
-    byBuyer[s.buyer].sales.push(s);
-    byBuyer[s.buyer].net += s.net;
-    byBuyer[s.buyer].gross += s.gross;
-  });
-  const buyerNames = Object.keys(byBuyer).sort((a,b)=>byBuyer[b].net-byBuyer[a].net);
-  lastBuyerNames = buyerNames;
-  const tot = {Cash:0, PayNow:0, other:0};
-  sales.forEach(x=>{ if(x.payment==='Cash') tot.Cash+=x.net; else if(x.payment==='PayNow') tot.PayNow+=x.net; else tot.other+=x.net; });
-  const summary = `<div class="pay-summary">
-      <div class="pchip"><div class="pval">${fmt(tot.Cash)}</div><div class="plabel">💵 Cash</div></div>
-      <div class="pchip"><div class="pval">${fmt(tot.PayNow)}</div><div class="plabel">📱 PayNow</div></div>
-      ${tot.other>0.004 ? `<div class="pchip"><div class="pval">${fmt(tot.other)}</div><div class="plabel">Not recorded</div></div>` : ''}
-    </div>`;
-  el.innerHTML = summary + buyerNames.map((name,idx)=>{
-    const g = byBuyer[name];
-    const salesHtml = g.sales.slice().reverse().map(s=>{
-      const d = new Date(s.date);
-      const dateStr = d.toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric',year:'numeric'}) + ', ' + d.toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});
-      const linesHtml = s.lines.slice().sort(byName).map(l=>`<div class="sline"><span>${escapeHtml(l.name)} × ${l.qty} <span class="unitp">@ ${fmt(l.unitPrice!=null ? l.unitPrice : l.lineGross/l.qty)}</span></span><span>${fmt(l.lineGross)}</span></div>`).join('');
-      const disc = s.gross - s.net;
-      return `<div class="sale-row">
-        <div class="srow-head"><span>🕒 ${dateStr}</span><span>${fmt(s.net)} paid${payBadge(s.payment)}</span></div>
-        ${linesHtml}
-        ${disc>0.004 ? `<div class="sdiscount">Discount: -${fmt(disc)}</div>` : ''}
-        <button class="sale-delete" onclick="deleteSale('${s.id}')">Delete sale</button>
+  const today = dayKey(new Date().toISOString());
+  const todays = sales.filter(s=>dayKey(s.date)===today);
+  const past = sales.filter(s=>dayKey(s.date)!==today);
+  document.getElementById('sbToday').textContent = `Today (${todays.length})`;
+  document.getElementById('sbPast').textContent = `Past days (${past.length})`;
+
+  if(salesView==='today'){
+    if(todays.length===0){
+      el.innerHTML = `<div class="empty-state"><div class="em-icon">📖</div>No sales yet today. Ring one up in New sale.</div>`;
+      return;
+    }
+    const byBuyer = {};
+    todays.forEach(s=>{ (byBuyer[s.buyer] = byBuyer[s.buyer] || {sales:[], net:0}); byBuyer[s.buyer].sales.push(s); byBuyer[s.buyer].net += s.net; });
+    const buyerNames = Object.keys(byBuyer).sort((a,b)=>byBuyer[b].net-byBuyer[a].net);
+    lastBuyerNames = buyerNames;
+    el.innerHTML = summaryHtml(todays) + buyerNames.map((name,idx)=>{
+      const g = byBuyer[name];
+      const rows = g.sales.slice().sort((a,b)=>b.date.localeCompare(a.date)).map(s=>saleRowHtml(s,false)).join('');
+      return `<div class="buyer-card">
+        <div class="buyer-head" onclick="toggleBuyer(${idx})">
+          <div><div class="bname">${escapeHtml(name)}</div><div class="bmeta">${g.sales.length} sale${g.sales.length>1?'s':''}</div></div>
+          <div class="btotal">${fmt(g.net)}</div>
+        </div>
+        <div class="buyer-body${openBuyers.has(name)?' open':''}" id="buyerBody${idx}">${rows}</div>
       </div>`;
     }).join('');
+    return;
+  }
+
+  if(past.length===0){
+    el.innerHTML = `<div class="empty-state"><div class="em-icon">🗓️</div>No sales from earlier days yet.</div>`;
+    return;
+  }
+  const byDay = {};
+  past.forEach(s=>{ const k=dayKey(s.date); (byDay[k]=byDay[k]||[]).push(s); });
+  const days = Object.keys(byDay).sort().reverse();
+  lastBuyerNames = days.map(k=>'day:'+k);
+  el.innerHTML = summaryHtml(past) + days.map((k,idx)=>{
+    const list = byDay[k].slice().sort((a,b)=>b.date.localeCompare(a.date));
+    const t = payTotals(list);
+    const label = new Date(list[0].date).toLocaleDateString(undefined,{weekday:'long',day:'numeric',month:'short',year:'numeric'});
     return `<div class="buyer-card">
-      <div class="buyer-head" onclick="toggleBuyer(${idx})">
-        <div><div class="bname">${escapeHtml(name)}</div><div class="bmeta">${g.sales.length} sale${g.sales.length>1?'s':''}</div></div>
-        <div class="btotal">${fmt(g.net)}</div>
+      <div class="buyer-head day-head" onclick="toggleBuyer(${idx})">
+        <div><div class="bname">${label}</div>
+          <div class="bmeta"><span>${list.length} sale${list.length===1?'':'s'}</span><span>💵 ${fmt(t.Cash)}</span><span>📱 ${fmt(t.PayNow)}</span>${t.other>0.004?`<span>Other ${fmt(t.other)}</span>`:''}</div></div>
+        <div class="btotal">${fmt(t.Cash+t.PayNow+t.other)}</div>
       </div>
-      <div class="buyer-body${openBuyers.has(name)?' open':''}" id="buyerBody${idx}">${salesHtml}</div>
+      <div class="buyer-body${openBuyers.has('day:'+k)?' open':''}" id="buyerBody${idx}">${list.map(s=>saleRowHtml(s,true)).join('')}</div>
     </div>`;
   }).join('');
 }
