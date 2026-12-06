@@ -384,6 +384,7 @@
   </div>
 
   <div class="footer-actions">
+    <span class="btn-text" style="text-decoration:none;opacity:.6;cursor:default">v2026.12.06-1702</span>
     <button class="btn-text" onclick="exportBackup()">⤓ Export backup</button>
     <button class="btn-text" onclick="document.getElementById('restoreInput').click()">⤒ Restore backup</button>
     <input type="file" id="restoreInput" accept="application/json" style="display:none" onchange="importBackup(event)">
@@ -1305,6 +1306,23 @@ async function disconnectSync(){
   sync = { repo:'', token:'', shaData:null, shaPhotos:null, photosKey:'', pending:false };
   await saveSyncConfig(); setSyncStatus('off','Cloud sync off'); closeSyncModal();
 }
+
+/* ---------- Auto-update: reload when a newer version is published ---------- */
+const APP_VERSION = '2026.12.06-1702';
+async function checkForUpdate(){
+  try{
+    const r = await fetch(location.pathname + '?v=' + Date.now(), {cache:'no-store'});
+    if(!r.ok) return;
+    const m = (await r.text()).match(/const APP_VERSION = '([^']+)'/);
+    if(m && m[1] !== APP_VERSION && Object.keys(cart).length===0){
+      showToast('Updating to the latest version…');
+      setTimeout(()=>location.replace(location.pathname + '?v=' + m[1]), 800);
+    }
+  }catch(e){}
+}
+document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible') checkForUpdate(); });
+setTimeout(checkForUpdate, 3000);
+setInterval(checkForUpdate, 5*60*1000);
 
 loadAll();
 </script>
