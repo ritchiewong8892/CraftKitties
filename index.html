@@ -253,6 +253,16 @@
   .buyer-body{ display:none; padding:0 15px 14px; }
   .buyer-body.open{ display:block; }
   .sale-row{ border-top:1px solid var(--border); padding:10px 0; }
+  .pay-toggle{ display:flex; gap:8px; margin-bottom:12px; }
+  .pay-toggle button{ flex:1; padding:11px 8px; border-radius:var(--radius-md); border:1.5px solid var(--border); background:var(--surface);
+    font-family:inherit; font-weight:800; font-size:14px; color:var(--text-muted); cursor:pointer; }
+  .pay-toggle button.on{ border-color:var(--primary); background:var(--primary); color:#fff; }
+  .pay-badge{ display:inline-block; font-size:11px; font-weight:800; padding:2px 8px; border-radius:10px; margin-left:6px; vertical-align:1px; }
+  .pay-badge.cash{ background:#E3F6E8; color:#2E7D4F; } .pay-badge.paynow{ background:#EDE3FA; color:#6A3FB5; } .pay-badge.none{ background:var(--surface-soft); color:var(--text-muted); }
+  .pay-summary{ display:flex; gap:10px; margin-bottom:14px; flex-wrap:wrap; }
+  .pay-summary .pchip{ flex:1; min-width:120px; background:var(--surface); border-radius:var(--radius-md); padding:10px 14px; box-shadow:var(--shadow); }
+  .pay-summary .pval{ font-weight:900; font-size:18px; color:var(--primary-dark); }
+  .pay-summary .plabel{ font-size:12px; color:var(--text-muted); font-weight:700; }
   .sale-row .srow-head{ display:flex; justify-content:space-between; font-size:12.5px; color:var(--text-muted); margin-bottom:5px; }
   .sale-row .sline{ font-size:13px; display:flex; justify-content:space-between; padding:2px 0; }
   .sale-delete{ background:var(--danger-light); color:var(--danger); border:none; border-radius:20px; padding:5px 12px; font-weight:800; font-size:11.5px; cursor:pointer; margin-top:8px; }
@@ -348,7 +358,12 @@
         <label class="field-label">Net price charged (after any discount)</label>
         <input type="number" id="netInput" step="0.01" min="0" placeholder="0.00">
         <div class="discount-note" id="discountNote" style="display:none;"></div>
-        <button class="btn btn-primary" id="completeSaleBtn" onclick="completeSale()" disabled>Complete sale</button>
+        <label class="field-label">Payment method</label>
+        <div class="pay-toggle">
+          <button type="button" id="payCash" onclick="setPayment('Cash')">💵 Cash</button>
+          <button type="button" id="payPayNow" onclick="setPayment('PayNow')">📱 PayNow</button>
+        </div>
+        <button class="btn btn-primary" id="completeSaleBtn" onclick="completeSale()" disabled>Choose a payment method</button>
       </div>
     </div>
   </div>
@@ -711,8 +726,22 @@ function renderCart(){
     netInput.value = gross.toFixed(2);
   }
   updateDiscountNote();
-  const buyer = document.getElementById('buyerInput').value.trim();
-  document.getElementById('completeSaleBtn').disabled = !(ids.length>0);
+  const btn = document.getElementById('completeSaleBtn');
+  btn.disabled = !(ids.length>0 && paymentMethod);
+  btn.textContent = ids.length===0 ? 'Complete sale' : (paymentMethod ? `Complete sale (${paymentMethod})` : 'Choose a payment method');
+}
+
+let paymentMethod = null;
+function setPayment(m){
+  paymentMethod = m;
+  document.getElementById('payCash').classList.toggle('on', m==='Cash');
+  document.getElementById('payPayNow').classList.toggle('on', m==='PayNow');
+  renderCart();
+}
+function payBadge(m){
+  if(m==='Cash') return '<span class="pay-badge cash">💵 Cash</span>';
+  if(m==='PayNow') return '<span class="pay-badge paynow">📱 PayNow</span>';
+  return '<span class="pay-badge none">Payment not recorded</span>';
 }
 
 document.getElementById('netInput').addEventListener('input', function(){
@@ -737,6 +766,7 @@ function updateDiscountNote(){
 async function completeSale(){
   const ids = Object.keys(cart);
   if(ids.length===0) return;
+  if(!paymentMethod){ showToast('Choose Cash or PayNow first'); return; }
   let buyer = document.getElementById('buyerInput').value.trim();
   if(!buyer) buyer = 'Walk-in';
   const gross = cartGross();
@@ -757,7 +787,7 @@ async function completeSale(){
   sales.push({
     id: uid(),
     date: new Date().toISOString(),
-    buyer, lines, gross, net
+    buyer, lines, gross, net, payment: paymentMethod
   });
   await saveSales();
 
@@ -765,6 +795,7 @@ async function completeSale(){
   document.getElementById('buyerInput').value='';
   document.getElementById('netInput').value='';
   document.getElementById('netInput').dataset.touched='0';
+  setPayment(null);
 
   renderAll();
   showToast('Sale saved 🎉');
@@ -791,15 +822,22 @@ function renderSalesBook(){
   });
   const buyerNames = Object.keys(byBuyer).sort((a,b)=>byBuyer[b].net-byBuyer[a].net);
   lastBuyerNames = buyerNames;
-  el.innerHTML = buyerNames.map((name,idx)=>{
+  const tot = {Cash:0, PayNow:0, other:0};
+  sales.forEach(x=>{ if(x.payment==='Cash') tot.Cash+=x.net; else if(x.payment==='PayNow') tot.PayNow+=x.net; else tot.other+=x.net; });
+  const summary = `<div class="pay-summary">
+      <div class="pchip"><div class="pval">${fmt(tot.Cash)}</div><div class="plabel">💵 Cash</div></div>
+      <div class="pchip"><div class="pval">${fmt(tot.PayNow)}</div><div class="plabel">📱 PayNow</div></div>
+      ${tot.other>0.004 ? `<div class="pchip"><div class="pval">${fmt(tot.other)}</div><div class="plabel">Not recorded</div></div>` : ''}
+    </div>`;
+  el.innerHTML = summary + buyerNames.map((name,idx)=>{
     const g = byBuyer[name];
     const salesHtml = g.sales.slice().reverse().map(s=>{
       const d = new Date(s.date);
-      const dateStr = d.toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'});
+      const dateStr = d.toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric',year:'numeric'}) + ', ' + d.toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});
       const linesHtml = s.lines.map(l=>`<div class="sline"><span>${escapeHtml(l.name)} × ${l.qty}</span><span>${fmt(l.lineGross)}</span></div>`).join('');
       const disc = s.gross - s.net;
       return `<div class="sale-row">
-        <div class="srow-head"><span>${dateStr}</span><span>${fmt(s.net)} paid</span></div>
+        <div class="srow-head"><span>🕒 ${dateStr}</span><span>${fmt(s.net)} paid${payBadge(s.payment)}</span></div>
         ${linesHtml}
         ${disc>0.004 ? `<div class="sdiscount">Discount: -${fmt(disc)}</div>` : ''}
         <button class="sale-delete" onclick="deleteSale('${s.id}')">Delete sale</button>
