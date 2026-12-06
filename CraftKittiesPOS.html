@@ -1014,7 +1014,11 @@ function importBackup(evt){
       showToast("That file isn't a valid backup");
       return;
     }
-    if(!confirm(`Replace all current data with this backup (${data.items.length} items, ${data.sales.length} sales)?`)) return;
+    const when = data.exportedAt ? new Date(data.exportedAt).toLocaleString() : 'unknown date';
+    let msg = `This backup is from ${when} and has ${data.items.length} items and ${data.sales.length} sales.\n\nRight now you have ${items.length} items and ${sales.length} sales.\n\nRestoring REPLACES everything with the backup.`;
+    if(syncOn()) msg += `\n\n⚠️ Cloud sync is on, so this will also replace the data on EVERY synced device.`;
+    if(!confirm(msg)) return;
+    if((items.length > data.items.length || sales.length > data.sales.length) && !confirm(`The backup has LESS data than you have now. Are you sure? Type-free double check: press OK only if you really want to go back to the older data.`)) return;
     items = data.items;
     sales = data.sales;
     storeName = data.storeName || storeName;
