@@ -253,6 +253,7 @@
   .buyer-body{ display:none; padding:0 15px 14px; }
   .buyer-body.open{ display:block; }
   .sale-row{ border-top:1px solid var(--border); padding:10px 0; }
+  .sline .unitp{ color:var(--text-muted); font-size:12px; }
   .pay-toggle{ display:flex; gap:8px; margin-bottom:12px; }
   .pay-toggle button{ flex:1; padding:11px 8px; border-radius:var(--radius-md); border:1.5px solid var(--border); background:var(--surface);
     font-family:inherit; font-weight:800; font-size:14px; color:var(--text-muted); cursor:pointer; }
@@ -375,7 +376,6 @@
   </div>
 
   <div class="footer-actions">
-    <button class="btn-text" onclick="reloadCatalog()">↻ Re-apply price list</button>
     <button class="btn-text" onclick="exportBackup()">⤓ Export backup</button>
     <button class="btn-text" onclick="document.getElementById('restoreInput').click()">⤒ Restore backup</button>
     <input type="file" id="restoreInput" accept="application/json" style="display:none" onchange="importBackup(event)">
@@ -836,7 +836,7 @@ function renderSalesBook(){
     const salesHtml = g.sales.slice().reverse().map(s=>{
       const d = new Date(s.date);
       const dateStr = d.toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric',year:'numeric'}) + ', ' + d.toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});
-      const linesHtml = s.lines.slice().sort(byName).map(l=>`<div class="sline"><span>${escapeHtml(l.name)} × ${l.qty}</span><span>${fmt(l.lineGross)}</span></div>`).join('');
+      const linesHtml = s.lines.slice().sort(byName).map(l=>`<div class="sline"><span>${escapeHtml(l.name)} × ${l.qty} <span class="unitp">@ ${fmt(l.unitPrice!=null ? l.unitPrice : l.lineGross/l.qty)}</span></span><span>${fmt(l.lineGross)}</span></div>`).join('');
       const disc = s.gross - s.net;
       return `<div class="sale-row">
         <div class="srow-head"><span>🕒 ${dateStr}</span><span>${fmt(s.net)} paid${payBadge(s.payment)}</span></div>
@@ -1042,6 +1042,10 @@ async function applyCatalog(force){
   let done = null;
   try{ const r = await window.storage.get('pos-catalog', false); done = r ? r.value : null; }catch(e){}
   if(done === CATALOG_VERSION && !force) return;
+  if(!force && items.length>0){   // only seeds an empty shop; never touches existing prices
+    try{ await window.storage.set('pos-catalog', CATALOG_VERSION, false); }catch(e){}
+    return;
+  }
   if(!force && syncOn() && sync.shaData){   // data already comes from the cloud, don't overwrite its prices
     try{ await window.storage.set('pos-catalog', CATALOG_VERSION, false); }catch(e){}
     return;
@@ -1056,10 +1060,6 @@ async function applyCatalog(force){
   try{ await window.storage.set('pos-catalog', CATALOG_VERSION, false); }catch(e){}
   renderAll();
   showToast(`Catalog loaded: ${added} added, ${updated} updated`);
-}
-async function reloadCatalog(){
-  if(!confirm('Re-apply the Craft Kitties price list? Matching items get the catalog price and category; stock and sales are kept.')) return;
-  await applyCatalog(true);
 }
 
 /* ---------- GitHub cloud sync ----------
